@@ -224,7 +224,7 @@ type mcpHandler struct {
 func newMCPHandler(cfg Config) *mcpHandler {
 	h := &mcpHandler{cfg: cfg}
 
-	logger := slog.Default().With("component", "redismcp")
+	logger := slog.New(sdkWarnHandler{attrs: []slog.Attr{slog.String("component", "redismcp")}})
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    cfg.Name,
 		Version: "1.0.0",
@@ -313,4 +313,42 @@ func bearerToken(header string) string {
 		return ""
 	}
 	return strings.TrimSpace(token)
+}
+
+// sdkWarnHandler 仅转发 MCP SDK 的 WARN 及以上日志，过滤无状态短连接的 INFO 会话日志。
+type sdkWarnHandler struct {
+	attrs  []slog.Attr
+	groups []string
+}
+
+func (sdkWarnHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= slog.LevelWarn && slog.Default().Handler().Enabled(ctx, level)
+}
+
+func (h sdkWarnHandler) Handle(ctx context.Context, record slog.Record) error {
+	if record.Level < slog.LevelWarn {
+		return nil
+	}
+	target := slog.Default().Handler()
+	for _, g := range h.groups {
+		target = target.WithGroup(g)
+	}
+	return target.WithAttrs(h.attrs).Handle(ctx, record)
+}
+
+func (h sdkWarnHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	merged := make([]slog.Attr, 0, len(h.attrs)+len(attrs))
+	merged = append(merged, h.attrs...)
+	merged = append(merged, attrs...)
+	return sdkWarnHandler{attrs: merged, groups: h.groups}
+}
+
+func (h sdkWarnHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	merged := make([]string, 0, len(h.groups)+1)
+	merged = append(merged, h.groups...)
+	merged = append(merged, name)
+	return sdkWarnHandler{attrs: h.attrs, groups: merged}
 }
